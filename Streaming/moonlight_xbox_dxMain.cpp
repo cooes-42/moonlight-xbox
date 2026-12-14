@@ -175,6 +175,7 @@ moonlight_xbox_dxMain::moonlight_xbox_dxMain(const std::shared_ptr<DX::DeviceRes
 		v.LeftMotor = normalizedLow;
 		v.RightMotor = normalizedHigh;
 		gamepad->Vibration = v;
+		state.lastRumbleQpc.store(QpcNow());
 	});
 
 	client->OnTriggerRumble = ([this](unsigned short controllerNumber, unsigned short leftTriggerMotor, unsigned short rightTriggerMotor) {
@@ -189,6 +190,7 @@ moonlight_xbox_dxMain::moonlight_xbox_dxMain(const std::shared_ptr<DX::DeviceRes
 		v.LeftTrigger = normalizedLeft;
 		v.RightTrigger = normalizedRight;
 		gamepad->Vibration = v;
+		state.lastRumbleQpc.store(QpcNow());
 	});
 
 	m_timer.SetFixedTimeStep(false);
@@ -416,6 +418,10 @@ void moonlight_xbox_dxMain::Update() {
 // Gamepad handling
 
 static constexpr int64_t kArrivalRetryIntervalMs = 1000;
+// Gamepad::Vibration is persistent on UWP: if the host's rumble "stop" event never arrives
+// (common in desktop mode / Steam Big Picture), the controller would vibrate forever.
+// Sustained in-game rumble re-sends events continuously, so this timeout is safe.
+static constexpr int64_t kRumbleWatchdogTimeoutMs = 500;
 
 static inline bool isPressed(GamepadButtons buttons, GamepadButtons b) {
 	return (buttons & b) == b;
@@ -567,6 +573,20 @@ void moonlight_xbox_dxMain::ProcessInput(int64_t now) {
 	auto gamepads = Windows::Gaming::Input::Gamepad::Gamepads;
 	uint16_t gamepadCount = gamepads->Size;
 	moonlightClient->SetGamepadCount(gamepadCount);
+
+	// Rumble watchdog: zero the motors if no rumble event has arrived recently, otherwise a
+	// host that never sends the matching "stop" event leaves the controller vibrating forever.
+	for (int i = 0; i < MAX_GAMEPADS; i++) {
+		auto &state = m_GamepadState[i];
+		if (state.controller == nullptr || state.localId >= gamepads->Size) continue;
+		auto gamepad = gamepads->GetAt(state.localId);
+		GamepadVibration v = gamepad->Vibration;
+		if (v.LeftMotor == 0.0f && v.RightMotor == 0.0f && v.LeftTrigger == 0.0f && v.RightTrigger == 0.0f) continue;
+		if (now - state.lastRumbleQpc.load() > MsToQpc(kRumbleWatchdogTimeoutMs)) {
+			v.LeftMotor = v.RightMotor = v.LeftTrigger = v.RightTrigger = 0.0f;
+			gamepad->Vibration = v;
+		}
+	}
 
 	for (UINT i = 0; i < gamepadCount; i++) {
 		auto &state = this->FindGamepadState(i);
@@ -929,6 +949,19 @@ void moonlight_xbox_dxMain::SetFlyoutOpened(bool value) {
 void moonlight_xbox_dxMain::Disconnect() {
 	moonlightClient->StopStreaming();
 	m_sceneRenderer->Stop();
+
+	// Make sure no controller is left vibrating after the stream ends
+	auto gamepads = Windows::Gaming::Input::Gamepad::Gamepads;
+	for (int i = 0; i < MAX_GAMEPADS; i++) {
+		auto &state = m_GamepadState[i];
+		if (state.controller == nullptr || state.localId >= gamepads->Size) continue;
+		auto gamepad = gamepads->GetAt(state.localId);
+		GamepadVibration v = gamepad->Vibration;
+		if (v.LeftMotor != 0.0f || v.RightMotor != 0.0f || v.LeftTrigger != 0.0f || v.RightTrigger != 0.0f) {
+			v.LeftMotor = v.RightMotor = v.LeftTrigger = v.RightTrigger = 0.0f;
+			gamepad->Vibration = v;
+		}
+	}
 }
 
 void moonlight_xbox_dxMain::CloseApp() {

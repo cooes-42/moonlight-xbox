@@ -34,6 +34,7 @@ struct GamepadState {
 	bool didSendArrival;                        // do we need to send LiSendControllerArrivalEvent?
 	int64_t lastArrivalAttemptQpc;
 	std::atomic<bool> isGuideButtonDown{false}; // are we currently holding down the (virtual) Guide button?
+	std::atomic<int64_t> lastRumbleQpc{0};   // timestamp of the last rumble event from the host (set from the network thread)
 	// Battery work is due immediately on connection, then at most once every two minutes.
 	int64_t nextBatteryPollQpc;
 	bool shouldUpdateBattery;
@@ -87,6 +88,7 @@ struct GamepadState {
 		didSendArrival = false;
 		lastArrivalAttemptQpc = 0;
 		isGuideButtonDown.store(false);
+		lastRumbleQpc.store(0);
 		nextBatteryPollQpc = 0;
 		shouldUpdateBattery = false;
 		batteryState = lastBatteryState = LI_BATTERY_STATE_UNKNOWN;
